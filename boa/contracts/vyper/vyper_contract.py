@@ -73,9 +73,16 @@ DEV_REASON_ALLOWED = ("user raise", "user assert")
 
 
 class VyperDeployer:
-
-    def __init__(self, compiler_data, filename=None):
+    def __init__(
+        self,
+        compiler_data,
+        wrapped_compiler_data,
+        internal_name_to_wrapper_name: dict[str, str],
+        filename=None,
+    ):
         self.compiler_data = compiler_data
+        self.wrapped_compiler_data = wrapped_compiler_data
+        self.internal_name_to_wrapper_name = internal_name_to_wrapper_name
 
         # force compilation so that if there are any errors in the contract,
         # we fail at load rather than at deploy time.
@@ -89,7 +96,12 @@ class VyperDeployer:
 
     def deploy(self, *args, **kwargs):
         return VyperContract(
-            self.compiler_data, *args, filename=self.filename, **kwargs
+            self.compiler_data,
+            *args,
+            filename=self.filename,
+            wrapped_compiler_data=self.wrapped_compiler_data,
+            internal_name_to_wrapper_name=self.internal_name_to_wrapper_name,
+            **kwargs,
         )
 
     def deploy_as_blueprint(self, *args, **kwargs):
@@ -529,6 +541,8 @@ class VyperContract(_BaseVyperContract):
         filename: str = None,
         gas=None,
         sender: Optional[Address] = None,
+        wrapped_compiler_data: CompilerData | None = None,
+        internal_name_to_wrapper_name: dict[str, str] | None = None,
     ):
         super().__init__(compiler_data, contract_name, env, filename)
 
@@ -567,11 +581,30 @@ class VyperContract(_BaseVyperContract):
             setattr(self, fn_name, VyperFunction(fn, self))
 
         # set internal methods as class.internal attributes:
-        self.internal = lambda: None
-        for fn in self.module_t.function_defs:
-            if not fn._metadata["func_type"].is_internal:
-                continue
-            setattr(self.internal, fn.name, VyperInternalFunction(fn, self))
+        if wrapped_compiler_data is not None:
+            assert internal_name_to_wrapper_name is not None
+            wrapped_contract = VyperContract(
+                wrapped_compiler_data,
+                *args,
+                value=value,
+                env=env,
+                override_address=override_address,
+                skip_initcode=skip_initcode,
+                created_from=created_from,
+                contract_name=contract_name,
+                filename=filename,
+                gas=gas,
+                sender=sender,
+            )
+
+            self.internal = lambda: None
+            for fn in self.module_t.function_defs:
+                if not fn._metadata["func_type"].is_internal:
+                    continue
+
+                wrapped_name = internal_name_to_wrapper_name[fn.name]
+
+                setattr(self.internal, fn.name, getattr(wrapped_contract, wrapped_name))
 
         # TODO: set library methods as class.internal attributes?
 

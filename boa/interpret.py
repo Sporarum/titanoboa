@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 
 import vvm
 import vyper
+import vyper.ast as vy_ast
 import vyper.ir.compile_ir as compile_ir
 from packaging.version import Version
 from vvm.utils.versioning import _pick_vyper_version, detect_version_specifier_set
@@ -275,14 +276,63 @@ def loads_vyi(source_code: str, name: str = None, filename: str = None):
     return ABIContractFactory(name, abi, filename=filename)
 
 
-def loads_partial(
+def _generate_external_wrapper_for_internal_fn(
+    fn_ast: vy_ast.FunctionDef,
+) -> tuple[str, str]:
+    """
+    Generates a wrapper to expose an internal function as external, for use with `contract.internal`
+    Returns the name of the wrapper and its source code
+    """
+
+    fn_name = fn_ast.name
+
+    fn_args = ", ".join([arg.arg for arg in fn_ast.args.args])
+
+    # TODO: Can fn_call always be `return ...` ?
+
+    return_sig = ""
+    fn_call = ""
+    if fn_ast.returns:
+        return_sig = f" -> {fn_ast.returns.node_source_code}"
+        fn_call = "return "
+    fn_call += f"self.{fn_name}({fn_args})"
+
+    # construct the signature of the external function
+    # little alignment of args with defaults
+    n_kwargs = len(fn_ast.args.defaults)
+    n_posargs = len(fn_ast.args.args) - n_kwargs
+    sig_args = []
+    for i, arg in enumerate(fn_ast.args.args):
+        if i < n_posargs:
+            sig_args.append(arg.node_source_code)
+        else:
+            default = fn_ast.args.defaults[i - n_posargs].node_source_code
+            sig_args.append(f"{arg.node_source_code} = {default}")
+
+    wrapper_name = f"__boa_private_{fn_name}__"
+
+    wrapper_sig = f"def {wrapper_name}({', '.join(sig_args)}){return_sig}:"
+
+    # TODO: Handle decorators on the original
+    wrapper_full = f"""
+@external
+@payable
+{wrapper_sig}
+    {fn_call}
+    """
+
+    return (wrapper_name, wrapper_full)
+
+
+def _loads_partial_no_wrapping(
     source_code: str,
-    name: str = None,
-    filename: str | Path | None = None,
-    dedent: bool = True,
-    compiler_args: dict = None,
-    no_vvm: bool = False,
-) -> VyperDeployer:
+    name: str | None,
+    filename: str | Path | None,
+    dedent: bool,
+    compiler_args: dict | None,
+    no_vvm: bool,
+    deployer_class,
+) -> CompilerData:
     if filename is None:
         filename = "<unknown>"
 
@@ -299,9 +349,52 @@ def loads_partial(
 
     compiler_args = compiler_args or {}
 
+    return compiler_data(source_code, name, filename, deployer_class, **compiler_args)
+
+
+def loads_partial(
+    source_code: str,
+    name: str = None,
+    filename: str | Path | None = None,
+    dedent: bool = True,
+    compiler_args: dict = None,
+    no_vvm: bool = False,
+) -> VyperDeployer:
     deployer_class = _get_default_deployer_class()
-    data = compiler_data(source_code, name, filename, deployer_class, **compiler_args)
-    return deployer_class(data, filename=filename)
+    original_compiler_data = _loads_partial_no_wrapping(
+        source_code, name, filename, dedent, compiler_args, no_vvm, deployer_class
+    )
+
+    moduleT = original_compiler_data.global_ctx
+
+    internal_name_to_wrapper_name: dict[str, str] = {}
+    wrappers_source_code: str = ""
+
+    for fn in moduleT.function_defs:
+        if not fn._metadata["func_type"].is_internal:
+            continue
+        wrapper_name, wrapper_full = _generate_external_wrapper_for_internal_fn(fn)
+
+        internal_name_to_wrapper_name[fn.name] = wrapper_name
+
+        wrappers_source_code += wrapper_full
+
+    wrapped_compiler_data = _loads_partial_no_wrapping(
+        source_code + wrappers_source_code,
+        name,
+        filename,
+        dedent,
+        compiler_args,
+        no_vvm,
+        deployer_class,
+    )
+
+    return deployer_class(
+        original_compiler_data,
+        wrapped_compiler_data,
+        internal_name_to_wrapper_name,
+        filename=filename,
+    )
 
 
 def load_partial(filename: str, compiler_args=None):
