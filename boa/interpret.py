@@ -391,9 +391,9 @@ def loads_partial(
 
     return deployer_class(
         original_compiler_data,
-        wrapped_compiler_data,
-        internal_name_to_wrapper_name,
         filename=filename,
+        wrapped_compiler_data=wrapped_compiler_data,
+        internal_name_to_wrapper_name=internal_name_to_wrapper_name,
     )
 
 

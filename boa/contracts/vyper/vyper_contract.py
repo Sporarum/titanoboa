@@ -76,9 +76,9 @@ class VyperDeployer:
     def __init__(
         self,
         compiler_data,
-        wrapped_compiler_data,
-        internal_name_to_wrapper_name: dict[str, str],
         filename=None,
+        wrapped_compiler_data=None,
+        internal_name_to_wrapper_name: dict[str, str]=None,
     ):
         self.compiler_data = compiler_data
         self.wrapped_compiler_data = wrapped_compiler_data
@@ -184,6 +184,7 @@ class _BaseVyperContract(_BaseEVMContract):
                 msg += f"{capabilities.describe_capabilities()}"
                 raise Exception(msg)
 
+    # TODO: This does not include the wrapped_compiler_data and internal_name_to_wrapper_name fields
     @cached_property
     def deployer(self):
         return VyperDeployer(self.compiler_data, filename=self.filename)
